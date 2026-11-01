@@ -16,9 +16,9 @@ import net.runelite.api.FriendsChatMember;
 import net.runelite.api.FriendsChatRank;
 import net.runelite.api.MessageNode;
 import net.runelite.api.ScriptID;
-import net.runelite.api.events.FriendsChatChanged;
 import net.runelite.api.events.FriendsChatMemberJoined;
 import net.runelite.api.events.FriendsChatMemberLeft;
+import net.runelite.api.events.FriendsChatSync;
 import net.runelite.api.events.MenuEntryAdded;
 import net.runelite.api.events.ScriptCallbackEvent;
 import net.runelite.api.events.ScriptPostFired;
@@ -58,7 +58,6 @@ public class JoinWarningsPlugin extends Plugin
 	private static final Pattern COL_TAG = Pattern.compile("</?col(=[^>]*)?>");
 
 	private final Map<String, Instant> lastLeft = new HashMap<>();
-	private final Set<String> presentMembers = new HashSet<>();
 	private final Set<String> ignoredPlayers = new HashSet<>();
 	private final Set<String> flaggedPlayers = new HashSet<>();
 
@@ -85,7 +84,7 @@ public class JoinWarningsPlugin extends Plugin
 	@Inject
 	private Notifier notifier;
 
-	private int joinedTick;
+	private int syncTick;
 
 	@Provides
 	JoinWarningsConfig provideConfig(ConfigManager configManager)
@@ -110,7 +109,6 @@ public class JoinWarningsPlugin extends Plugin
 	protected void shutDown() throws Exception
 	{
 		lastLeft.clear();
-		presentMembers.clear();
 		ignoredPlayers.clear();
 		flaggedPlayers.clear();
 		if (config.highlightNames())
@@ -125,24 +123,22 @@ public class JoinWarningsPlugin extends Plugin
 	@Subscribe
 	public void onWorldsFetch(WorldsFetch event)
 	{
-		if (!f2pWorlds.isEmpty())
-		{
-			return;
-		}
-
 		updateF2pWorlds(event.getWorldResult());
 	}
 
 	private void updateF2pWorlds(WorldResult result)
 	{
-		final Set<Integer> f2pWorlds = new HashSet<>();
-		for (World world : result.getWorlds())
+		final Set<Integer> f2pWorlds = result.getWorlds()
+			.stream()
+			.filter(w -> !w.getTypes().contains(WorldType.MEMBERS))
+			.map(World::getId)
+			.collect(Collectors.toSet());
+
+		if (f2pWorlds.isEmpty() || f2pWorlds.equals(this.f2pWorlds))
 		{
-			if (!world.getTypes().contains(WorldType.MEMBERS))
-			{
-				f2pWorlds.add(world.getId());
-			}
+			return;
 		}
+
 		this.f2pWorlds = f2pWorlds;
 		updateFlaggedPlayers();
 	}
@@ -225,16 +221,15 @@ public class JoinWarningsPlugin extends Plugin
 	}
 
 	@Subscribe
-	public void onFriendsChatChanged(FriendsChatChanged event)
+	public void onFriendsChatSync(FriendsChatSync event)
 	{
-		if (!event.isJoined())
+		if (!event.isSync()) // is leaving friends chat
 		{
 			return;
 		}
 
 		flaggedPlayers.clear();
-		presentMembers.clear();
-		joinedTick = client.getTickCount();
+		syncTick = client.getTickCount();
 		updateFlaggedPlayers();
 	}
 
@@ -242,14 +237,9 @@ public class JoinWarningsPlugin extends Plugin
 	public void onFriendsChatMemberJoined(FriendsChatMemberJoined event)
 	{
 		final FriendsChatMember member = event.getMember();
-		// workaround: ignore joins for players already present
-		if (!presentMembers.add(member.getName()))
-		{
-			return;
-		}
 
-		// ignore events from joining chat
-		if (joinedTick == client.getTickCount())
+		// members getting initialized isn't relevant
+		if (syncTick == client.getTickCount())
 		{
 			return;
 		}
@@ -296,8 +286,6 @@ public class JoinWarningsPlugin extends Plugin
 	public void onFriendsChatMemberLeft(FriendsChatMemberLeft event)
 	{
 		final FriendsChatMember member = event.getMember();
-
-		presentMembers.remove(member.getName());
 		lastLeft.put(member.getName(), Instant.now());
 	}
 
